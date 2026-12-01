@@ -202,7 +202,7 @@ window.M_PAGES["apply"] = function () {
         '<button type="button" class="m-btn m-btn-danger m-btn-sm" data-act="applyDelItem" data-arg="' + i + '">删除</button>' +
         "</div>" +
         '<div class="m-row m-mt8" style="gap:10px;">' +
-        '<div class="m-grow"><input class="m-input m-qty-inp" type="number" inputmode="decimal" min="0" step="any" placeholder="数量" value="' + M.esc(g.qty) + '" data-idx="' + i + '"></div>' +
+        '<div class="m-grow"><input class="m-input m-qty-inp" type="number" inputmode="decimal" min="1" step="1" placeholder="数量" value="' + M.esc(g.qty) + '" data-idx="' + i + '"></div>' +
         '<div class="' + stockCls + ' m-mono" style="font-size:13px;white-space:nowrap;">' + stockTxt + "</div>" +
         "</div>" +
         "</div>";
@@ -212,6 +212,8 @@ window.M_PAGES["apply"] = function () {
   elItems.addEventListener("input", function (e) {
     var t = e.target;
     if (!t.classList.contains("m-qty-inp")) return;
+    // 数量规则：上下按钮每次 ±1、最小到 1；小数只能手动输入，输入值原样保留；不允许负数
+    if (t.value.indexOf("-") !== -1) t.value = "";
     var idx = Number(t.getAttribute("data-idx"));
     if (state.goodsItems[idx]) state.goodsItems[idx].qty = t.value;
   });
@@ -236,7 +238,7 @@ window.M_PAGES["apply"] = function () {
 
     var items = state.goodsItems.filter(function (g) { return (g.qty || "").trim() !== ""; });
     items.forEach(function (g) {
-      if (!(Number(g.qty) > 0)) throw new Error("货物「" + g.name + "」数量需大于 0");
+      if (!(Number(g.qty) >= 1)) throw new Error("货物「" + g.name + "」数量不能小于 1");
     });
 
     var payload = {

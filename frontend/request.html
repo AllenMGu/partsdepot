@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-uWOTJUdrQP34de+R9rKaZ1bA/GYgKW5eM0HOzHX6vFE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-88pQ2fBA5WKEKNzLCfA3sz+MGgAeKibXOsMntJtG5Z4='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>申请提交 - 备品备件管理系统</title>
     <link href="assets/css/tailwind.css" rel="stylesheet">
     <link href="assets/css/font-awesome.min.css" rel="stylesheet">
@@ -369,9 +369,10 @@
                     if (row.picked) {
                         const qtyInput = document.createElement('input');
                         qtyInput.type = 'number';
-                        qtyInput.min = '0.01';
-                        qtyInput.step = 'any';
-                        qtyInput.placeholder = '0';
+                        qtyInput.min = '1';
+                        qtyInput.step = '1';
+                        qtyInput.inputMode = 'decimal';
+                        qtyInput.placeholder = '1';
                         qtyInput.className = 'w-full px-2 py-1.5 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent';
                         qtyInput.value = row.qty;
                         const warn = document.createElement('p');
@@ -390,7 +391,15 @@
                             const over = isFinite(q) && q > 0 && q > (Number(row.g.available_stock) || 0);
                             warn.classList.toggle('hidden', !over);
                         };
-                        qtyInput.addEventListener('input', function () { row.qty = qtyInput.value; refreshWarn(); });
+                        // 数量规则：上下按钮每次 ±1（最小到 1）；小数只能手动输入，输入值原样保留；不允许负数
+                        qtyInput.addEventListener('input', function () {
+                            // number 输入框仍可键入负号：负值直接清空，避免出现负数
+                            if (qtyInput.value.indexOf('-') !== -1) {
+                                qtyInput.value = '';
+                            }
+                            row.qty = qtyInput.value;
+                            refreshWarn();
+                        });
                         tdQty.appendChild(qtyInput);
                         tdQty.appendChild(warn);
                         refreshWarn();
@@ -585,15 +594,15 @@
                 payload.warehouse_id = warehouseId;
 
                 // 相关货物（选填，可多行）：未选择备件的行不含数据、不参与提交；
-                // 已选择备件的行必须填写数量（大于 0）
+                // 已选择备件的行必须填写数量（不小于 1）
                 // 安全约定：只提交 条码+数量；名称/规格/单位由后端按条码查库填充，不传客户端快照
                 const items = [];
                 for (let i = 0; i < goodsRows.length; i++) {
                     const row = goodsRows[i];
                     if (!row.picked || !row.g) continue;
                     const qty = parseFloat(row.qty);
-                    if (!isFinite(qty) || qty <= 0) {
-                        showError('请填写第 ' + (i + 1) + ' 行备件（' + row.g.name + '）的数量（大于 0）');
+                    if (!isFinite(qty) || qty < 1) {
+                        showError('请填写第 ' + (i + 1) + ' 行备件（' + row.g.name + '）的数量（不小于 1）');
                         return;
                     }
                     items.push({ barcode: row.g.barcode, quantity: qty });

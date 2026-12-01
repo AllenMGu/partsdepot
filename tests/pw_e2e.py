@@ -596,6 +596,12 @@ with sync_playwright() as p:
     check("申请管理：创建二号仓待处理申请", _pending == 201, str(_pending))
     page.goto(BASE + "/request-admin.html")
     page.wait_for_selector("#recentBody tr")
+    # 2026-12：申请列表按当前仓库隔离，二号仓的单子必须切到二号仓才能看到
+    page.click("#warehouseSelector")
+    page.wait_for_selector("#warehouseList div", timeout=5000)
+    page.locator("#warehouseList div", has_text=_w2_name).first.click()
+    wait_js(page, "() => (document.getElementById('currentWarehouse')||{}).textContent === " + repr(_w2_name), timeout_ms=20000)
+    page.wait_for_function("() => !!document.querySelector('#recentBody button[data-act=\"detail\"]')", timeout=15000)
     page.evaluate("() => { window.__switchMarker2 = 'kept'; }")
     _opened = page.evaluate("""() => {
         const btn = document.querySelector('#recentBody button[data-act="detail"]');
@@ -608,15 +614,11 @@ with sync_playwright() as p:
         check("申请管理：详情弹窗已打开", True)
         page.click("#warehouseSelector")
         page.wait_for_selector("#warehouseList div", timeout=5000)
-        page.locator("#warehouseList div", has_text=_w2_name).first.click()
-        wait_js(page, "() => (document.getElementById('currentWarehouse')||{}).textContent === " + repr(_w2_name), timeout_ms=20000)
+        page.locator("#warehouseList div", has_text=_w1_name).first.click()
+        wait_js(page, "() => (document.getElementById('currentWarehouse')||{}).textContent === " + repr(_w1_name), timeout_ms=20000)
         page.wait_for_timeout(600)
         _det_closed = page.evaluate("() => document.getElementById('detailModal').classList.contains('hidden') && window.__switchMarker2 === 'kept'")
         check("申请管理：切仓后旧详情弹窗自动关闭且未整页重载", _det_closed)
-        page.click("#warehouseSelector")
-        page.wait_for_selector("#warehouseList div", timeout=5000)
-        page.locator("#warehouseList div", has_text=_w1_name).first.click()
-        wait_js(page, "() => (document.getElementById('currentWarehouse')||{}).textContent === " + repr(_w1_name), timeout_ms=20000)
     else:
         check("申请管理：详情按钮可用", False)
 
@@ -933,11 +935,108 @@ with sync_playwright() as p:
         finally:
             page.evaluate("""async (id) => { await fetch('/api/outbound-orders/' + id, {method:'DELETE'}); }""", _draft_id)
 
+    # ---------- 盘点单作废：删除后保留单号、列表与详情均隐藏（复核 2026-12 P2） ----------
+    _ck_a = api_call("POST", "api/check-orders/", {"warehouse_id": whid})
+    check("盘点作废：创建盘点单 A", _ck_a["status"] in (200, 201), _ck_a)
+    if _ck_a["status"] in (200, 201):
+        _ck_a_id = _ck_a["data"]["id"]
+        _ck_a_no = _ck_a["data"]["order_no"]
+        _ck_del = api_call("DELETE", "api/check-orders/%d" % _ck_a_id)
+        check("盘点作废：删除成功（200）", _ck_del["status"] == 200, _ck_del)
+        _ck_list = api_call("GET", "api/check-orders/?warehouse_id=%d" % whid)
+        check("盘点作废：列表接口返回 200", _ck_list["status"] == 200, _ck_list)
+        if _ck_list["status"] == 200:
+            check("盘点作废：列表不再显示作废单",
+                  all(row["id"] != _ck_a_id for row in _ck_list["data"]["data"]), _ck_list["data"])
+        _ck_det = api_call("GET", "api/check-orders/%d" % _ck_a_id)
+        check("盘点作废：作废单详情 404", _ck_det["status"] == 404, _ck_det)
+        _ck_b = api_call("POST", "api/check-orders/", {"warehouse_id": whid})
+        check("盘点作废：创建盘点单 B", _ck_b["status"] in (200, 201), _ck_b)
+        if _ck_b["status"] in (200, 201):
+            _ck_b_no = _ck_b["data"]["order_no"]
+            check("盘点作废：当天新单号不复用", _ck_b_no != _ck_a_no, (_ck_a_no, _ck_b_no))
+            api_call("DELETE", "api/check-orders/%d" % _ck_b["data"]["id"])
+
+    # ---------- 申请数量下限 1：0.5 拒绝、1.5 通过（复核 2026-12 P2） ----------
+    _q05 = api_call("POST", "api/requests/", {
+        "applicant_name": "数量下限E2E", "contact": "", "description": "0.5 应被拒",
+        "warehouse_id": whid, "items": [{"barcode": "8888001", "quantity": 0.5}]})
+    check("数量下限：0.5 提交被拒（422）", _q05["status"] == 422, _q05)
+    _q15 = api_call("POST", "api/requests/", {
+        "applicant_name": "数量下限E2E", "contact": "", "description": "1.5 应通过",
+        "warehouse_id": whid, "items": [{"barcode": "8888001", "quantity": 1.5}]})
+    check("数量下限：1.5 提交通过（201，保留小数）", _q15["status"] == 201, _q15)
+    if _q15["status"] == 201:
+        api_call("POST", "api/requests/%d/status" % _q15["data"]["id"], {"status": "rejected"})
+
+    # ---------- 入库库位：库位列表迟到不覆盖手选（复核 2026-12 P1） ----------
+    _loc_b1 = api_call("POST", "api/locations/", {"warehouse_id": whid, "location_code": "B1", "name": "库位B1"})
+    _inb_draft = api_call("POST", "api/inbound-orders/", {})
+    _loc_created = _loc_b1["status"] in (200, 201)
+    _draft_created = _inb_draft["status"] in (200, 201)
+    check("入库库位：创建测试库位 B1", _loc_created, _loc_b1)
+    check("入库库位：创建测试入库单", _draft_created, _inb_draft)
+    try:
+        if _loc_created and _draft_created:
+            _inb_draft_id = _inb_draft["data"]["id"]
+            _add_item = page.locator('#orderDetailActions button[data-act="add-item"]')
+            _b1_option = page.locator('#locationCode option[value="B1"]')
+            page.goto(BASE + "/inbound.html?orderId=" + str(_inb_draft_id))
+            _add_item.click()
+            _b1_option.wait_for(state="attached")
+            page.click("#closeItemModal")
+            page.click('#orderTableBody button[data-act="view"][data-id="%d"]' % _inb_draft_id)
+
+            # 先扣住第二次库位列表响应，等手选后放行。标记旧选项以确认页面已重建列表。
+            _b1_option.evaluate("(option) => { option.dataset.beforeRefresh = 'true'; }")
+            page.evaluate("""() => {
+                const originalFetch = window.fetch;
+                window.fetch = (url, ...args) => {
+                    const response = originalFetch.call(window, url, ...args);
+                    if (new URL(url, window.location.href).pathname !== '/api/locations/') return response;
+                    window.fetch = originalFetch;
+                    const release = new Promise(resolve => { window.releaseTestLocationLoad = resolve; });
+                    return Promise.all([response, release]).then(([result]) => result);
+                };
+            }""")
+            _add_item.click()
+            page.wait_for_function("() => typeof window.releaseTestLocationLoad === 'function'")
+            page.select_option("#locationCode", "B1")
+            page.evaluate("() => { window.releaseTestLocationLoad(); delete window.releaseTestLocationLoad; }")
+            page.locator('#locationCode option[data-before-refresh]').wait_for(state="detached")
+            _kept = page.locator("#locationCode").input_value()
+            check("入库库位：库位列表迟到不清空/不覆盖手选（B1）", _kept == "B1", _kept)
+    finally:
+        if _draft_created:
+            api_call("DELETE", "api/inbound-orders/%d" % _inb_draft["data"]["id"])
+        if _loc_created:
+            api_call("DELETE", "api/locations/%d" % _loc_b1["data"]["id"])
+
     # 返回申请管理页，后续双仓审批段落依赖 #recentBody
     page.goto(BASE + "/request-admin.html")
     page.wait_for_selector("#recentBody tr", timeout=15000)
 
-    # ---------- 双仓审批（评审 P1：审批扣减仓库 = 申请仓库 = 页面展示仓库） ----------
+    # ---------- 双仓审批（2026-12：申请列表按当前仓库隔离） ----------
+    # 当前在一号仓：二号仓的 -0002、未指定仓库的 -0003 都不应出现在列表里
+    _wh1_texts = page.evaluate("""() => Array.from(document.querySelectorAll('#recentBody tr')).map(t => t.innerText)""")
+    check("双仓隔离：一号仓列表不含二号仓申请单（-0002）",
+          not any("-0002" in t for t in _wh1_texts), _wh1_texts)
+    check("双仓隔离：一号仓列表不含未指定仓库申请单（-0003）",
+          not any("-0003" in t for t in _wh1_texts), _wh1_texts)
+    _lst2 = api_call("GET", "api/requests/?warehouse_id=%d" % whid2)
+    check("双仓隔离：显式按二号仓查询能取到 -0002",
+          any(str(x.get("reference", "")).endswith("-0002") for x in (_lst2["data"] or [])), _lst2["data"])
+
+    # 切到二号仓：列表出现 -0002，再验证审批扣减二号仓库存
+    page.click("#warehouseSelector")
+    page.wait_for_selector("#warehouseList div", timeout=5000)
+    page.locator("#warehouseList div", has_text="二号仓").first.click()
+    wait_js(page, "() => (document.getElementById('currentWarehouse')||{}).textContent === '二号仓'", timeout_ms=20000)
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('#recentBody tr')).some(t => t.innerText.includes('-0002'))",
+        timeout=15000)
+    check("双仓隔离：切到二号仓后列表显示 -0002", True)
+
     # 取 -0002 申请单 id（二号仓 密封圈 x50）
     r3_id = page.evaluate("""() => {
         const trs = Array.from(document.querySelectorAll('#recentBody tr'));
@@ -962,7 +1061,18 @@ with sync_playwright() as p:
         check("双仓审批：重复通过被拦截（409），不二次扣减",
               r3b["status"] == 409 and stock_of("8888002", whid2) == st_before - 50, (r3b, stock_of("8888002", whid2)))
 
-    # 多仓环境未指定仓库的申请单 → 审批必须 400（无法确定扣哪个仓），库存不动
+    # 切回一号仓（后续「未分配仓库」与归档段落依赖一号仓视图）
+    page.click("#warehouseSelector")
+    page.wait_for_selector("#warehouseList div", timeout=5000)
+    page.locator("#warehouseList div", has_text="一号仓").first.click()
+    wait_js(page, "() => (document.getElementById('currentWarehouse')||{}).textContent === '一号仓'", timeout_ms=20000)
+
+    # 多仓环境未指定仓库的申请单 → 仅管理员在「未分配仓库」视图可见；审批必须 400（无法确定扣哪个仓），库存不动
+    page.select_option("#filterScope", "0")
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('#recentBody tr')).some(t => t.innerText.includes('-0003'))",
+        timeout=15000)
+    check("多仓拦截：管理员切到「未分配仓库」视图后可见 -0003", True)
     r4_id = page.evaluate("""() => {
         const trs = Array.from(document.querySelectorAll('#recentBody tr'));
         const t = trs.find(tr => tr.innerText.includes('-0003'));
@@ -979,6 +1089,12 @@ with sync_playwright() as p:
         check("多仓拦截：两仓库存均不变（轴承 9 / 密封圈 50）",
               stock_of("8888001", whid) == 9.0 and stock_of("8888002", whid2) == 50.0,
               (stock_of("8888001", whid), stock_of("8888002", whid2)))
+
+    # 视图复位到"当前仓库"（后续归档 Tab 与不足拦截段落按一号仓校验）
+    page.select_option("#filterScope", "")
+    page.wait_for_function(
+        "() => !Array.from(document.querySelectorAll('#recentBody tr')).some(t => t.innerText.includes('-0003'))",
+        timeout=15000)
 
     # 库存不足 → 通过被拦截（400），库存不变、申请单仍待处理
     nr = api_call("POST", "api/requests/", {

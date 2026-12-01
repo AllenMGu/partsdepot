@@ -538,6 +538,26 @@ def _require_request_scope(db: Session, current_user: User, warehouse_id: Option
     if current_user.role == UserRole.SUPERVISOR:
         require_warehouse(db, current_user, warehouse_id, manage=True)
 
+
+def _resolve_request_scope(db: Session, current_user: User, warehouse_id: Optional[int]):
+    """申请单列表/统计的仓库作用域（返回 (仓库ID, 是否"未分配仓库")）。
+
+    复核问题（2026-12 第二轮 P1）：仓库停用后，管理员仍需要从管理页看到该仓的遗留待办
+    并驳回（停用仓的单据不能通过扣库，`_apply_approval` 已单独拦截）。因此：
+      - warehouse_id == 0：未分配仓库（warehouse_id 为空），仅管理员；
+      - 管理员显式指定仓库：允许查询任意**已存在**的仓库（含已停用），不做启用校验；
+      - 其它情况：按当前选择的仓库（须有权限且启用）。
+    """
+    if warehouse_id == 0:
+        _require_admin(current_user)
+        return None, True
+    if warehouse_id is not None and current_user.role == UserRole.ADMIN:
+        exists = db.query(Warehouse.id).filter(Warehouse.id == warehouse_id).first()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="仓库不存在")
+        return warehouse_id, False
+    return scoped_warehouse_id(db, current_user, warehouse_id), False
+
 def _warehouse_name_map(db: Session, warehouse_ids: list) -> dict:
     """仓库 id → 名称 映射（仅查出现过的 id，避免无关查询）。"""
     ids = {wid for wid in warehouse_ids if wid is not None}
@@ -834,13 +854,14 @@ def list_requests(
 ):
     _require_manager(current_user)
     query = db.query(Request).order_by(Request.create_time.desc(), Request.id.desc())
-    # 复核问题（2026-11）：仓库主管/操作员只看当前仓库的申请；管理员保留跨仓审批队列
-    # （此前评审 P1 要求"审批扣减仓库 = 申请仓库"，管理页需能看到各仓待办）。
-    if current_user.role != UserRole.ADMIN:
-        wid = scoped_warehouse_id(db, current_user, warehouse_id)
+    # 复核问题（2026-12）：一律按"当前选择的仓库"收敛——管理员同其他角色一样只看
+    # 当前仓库的申请单；warehouse_id=0 查看未分配仓库（仅管理员），显式 warehouse_id
+    # 对管理员允许查询已停用仓库（处理遗留待办/归档，停用仓仍禁止通过扣库）。
+    wid, unassigned = _resolve_request_scope(db, current_user, warehouse_id)
+    if unassigned:
+        query = query.filter(Request.warehouse_id.is_(None))
+    else:
         query = query.filter(Request.warehouse_id == wid)
-    elif warehouse_id is not None:
-        query = query.filter(Request.warehouse_id == warehouse_id)
     if status:
         query = query.filter(Request.status == status)
     reqs = query.all()
@@ -1054,12 +1075,13 @@ def list_archived_requests(
     page = max(1, page)
     page_size = min(200, max(1, page_size))
     query = db.query(RequestArchive).order_by(RequestArchive.id.desc())
-    # 复核问题（2026-11）：归档列表同样按角色收敛——主管只看当前仓库，管理员保留跨仓视图
-    if current_user.role != UserRole.ADMIN:
-        wid = scoped_warehouse_id(db, current_user, warehouse_id)
+    # 复核问题（2026-12）：归档列表同样按"当前选择的仓库"收敛；warehouse_id=0 为未分配仓库，
+    # 管理员显式指定仓库时可查已停用仓库的归档
+    wid, unassigned = _resolve_request_scope(db, current_user, warehouse_id)
+    if unassigned:
+        query = query.filter(RequestArchive.warehouse_id.is_(None))
+    else:
         query = query.filter(RequestArchive.warehouse_id == wid)
-    elif warehouse_id is not None:
-        query = query.filter(RequestArchive.warehouse_id == warehouse_id)
     if batch:
         query = query.filter(RequestArchive.archive_batch == batch)
     rows = query.offset((page - 1) * page_size).limit(page_size).all()
@@ -1069,15 +1091,24 @@ def list_archived_requests(
 
 @router.get("/requests/archive/meta", summary="归档元信息（管理员）")
 def archive_meta(
+    warehouse_id: Optional[int] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     _require_admin(current_user)
+    # 复核问题（2026-12）：统计口径与列表一致（未分配仓库 / 指定仓库含停用仓 / 当前仓库）
+    wid, unassigned = _resolve_request_scope(db, current_user, warehouse_id)
+    if unassigned:
+        archived_total = db.query(RequestArchive).filter(RequestArchive.warehouse_id.is_(None)).count()
+        active_total = db.query(Request).filter(Request.warehouse_id.is_(None)).count()
+    else:
+        archived_total = db.query(RequestArchive).filter(RequestArchive.warehouse_id == wid).count()
+        active_total = db.query(Request).filter(Request.warehouse_id == wid).count()
     return {
         "archive_days": get_archive_days(db),
         "last_run": get_archive_last_run(db),
-        "archived_total": db.query(RequestArchive).count(),
-        "active_total": db.query(Request).count(),
+        "archived_total": archived_total,
+        "active_total": active_total,
     }
 
 @router.post("/requests/archive-now", summary="立即执行归档（管理员）")
