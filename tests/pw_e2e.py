@@ -935,6 +935,72 @@ with sync_playwright() as p:
         finally:
             page.evaluate("""async (id) => { await fetch('/api/outbound-orders/' + id, {method:'DELETE'}); }""", _draft_id)
 
+    # ---------- 盘点单作废：删除后保留单号、列表与详情均隐藏（复核 2026-12 P2） ----------
+    _ck_a = api_call("POST", "api/check-orders/", {"warehouse_id": whid})
+    check("盘点作废：创建盘点单 A", _ck_a["status"] in (200, 201), _ck_a)
+    if _ck_a["status"] in (200, 201):
+        _ck_a_id = _ck_a["data"]["id"]
+        _ck_a_no = _ck_a["data"]["order_no"]
+        _ck_del = api_call("DELETE", "api/check-orders/%d" % _ck_a_id)
+        check("盘点作废：删除成功（200）", _ck_del["status"] == 200, _ck_del)
+        _ck_list = api_call("GET", "api/check-orders/?warehouse_id=%d" % whid)
+        check("盘点作废：列表不再显示作废单",
+              all(x["id"] != _ck_a_id for x in (_ck_list["data"] or [])), _ck_list["data"])
+        _ck_det = api_call("GET", "api/check-orders/%d" % _ck_a_id)
+        check("盘点作废：作废单详情 404", _ck_det["status"] == 404, _ck_det)
+        _ck_b = api_call("POST", "api/check-orders/", {"warehouse_id": whid})
+        if _ck_b["status"] in (200, 201):
+            _ck_b_no = _ck_b["data"]["order_no"]
+            check("盘点作废：当天新单号不复用", _ck_b_no != _ck_a_no, (_ck_a_no, _ck_b_no))
+            api_call("DELETE", "api/check-orders/%d" % _ck_b["data"]["id"])
+
+    # ---------- 申请数量下限 1：0.5 拒绝、1.5 通过（复核 2026-12 P2） ----------
+    _q05 = api_call("POST", "api/requests/", {
+        "applicant_name": "数量下限E2E", "contact": "", "description": "0.5 应被拒",
+        "warehouse_id": whid, "items": [{"barcode": "8888001", "quantity": 0.5}]})
+    check("数量下限：0.5 提交被拒（422）", _q05["status"] == 422, _q05)
+    _q15 = api_call("POST", "api/requests/", {
+        "applicant_name": "数量下限E2E", "contact": "", "description": "1.5 应通过",
+        "warehouse_id": whid, "items": [{"barcode": "8888001", "quantity": 1.5}]})
+    check("数量下限：1.5 提交通过（201，保留小数）", _q15["status"] == 201, _q15)
+    if _q15["status"] == 201:
+        api_call("POST", "api/requests/%d/status" % _q15["data"]["id"], {"status": "rejected"})
+
+    # ---------- 入库库位：库位列表迟到不覆盖手选（复核 2026-12 P1） ----------
+    _loc_b1 = api_call("POST", "api/locations/", {"warehouse_id": whid, "location_code": "B1", "name": "库位B1"})
+    _inb_draft = api_call("POST", "api/inbound-orders/", {})
+    if _inb_draft["status"] in (200, 201) and _loc_b1["status"] in (200, 201):
+        _inb_draft_id = _inb_draft["data"]["id"]
+        try:
+            page.goto(BASE + "/inbound.html?orderId=" + str(_inb_draft_id))
+            page.wait_for_selector('#orderDetailActions button[data-act="add-item"]', timeout=15000)
+            page.click('#orderDetailActions button[data-act="add-item"]')
+            page.wait_for_selector("#addItemModal:not(.hidden)", timeout=5000)
+            page.wait_for_timeout(800)      # 首次库位加载完成（A1、B1 进入下拉）
+            page.click("#closeItemModal")
+            # 第二次打开：让 /api/locations/ 慢 1s，延迟期间手选 B1，响应回来不得覆盖
+            _loc_calls = {"n": 0}
+
+            def _slow_locations(route):
+                _loc_calls["n"] += 1
+                if _loc_calls["n"] == 1:
+                    time.sleep(1.0)
+                route.continue_()
+
+            page.route("**/api/locations/**", _slow_locations)
+            try:
+                page.click('#orderDetailActions button[data-act="add-item"]')
+                page.wait_for_timeout(200)
+                page.select_option("#locationCode", "B1")
+                page.wait_for_timeout(1800)
+                _kept = page.evaluate("() => (document.getElementById('locationCode')||{}).value || ''")
+                check("入库库位：库位列表迟到不清空/不覆盖手选（B1）", _kept == "B1", _kept)
+            finally:
+                page.unroute("**/api/locations/**")
+        finally:
+            api_call("DELETE", "api/inbound-orders/%d" % _inb_draft_id)
+            api_call("DELETE", "api/locations/%d" % _loc_b1["data"]["id"])
+
     # 返回申请管理页，后续双仓审批段落依赖 #recentBody
     page.goto(BASE + "/request-admin.html")
     page.wait_for_selector("#recentBody tr", timeout=15000)
