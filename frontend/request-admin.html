@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-j7t3fYA7ySyv9/iW5e8kjmDkJOWrKGUufm4akHErVAc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-YZXtvNA44nZEwrfjc5MAzEpY6V+vd3nzCBy9ROm96+g='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>申请管理 - 备品备件管理系统</title>
     <link href="assets/css/tailwind.css" rel="stylesheet">
     <link href="assets/css/font-awesome.min.css" rel="stylesheet">
@@ -144,6 +144,10 @@
                             <option value="approved">已通过</option>
                             <option value="rejected">已驳回</option>
                         </select>
+                        <select id="filterScope" class="px-3 py-2 border border-gray-300 rounded-md bg-white text-sm focus:outline-none focus:ring-primary focus:border-primary" title="列表按当前仓库隔离；历史未指定仓库的申请单独查看">
+                            <option value="">当前仓库</option>
+                            <option value="0">未分配仓库</option>
+                        </select>
                     </div>
                     <div class="overflow-x-auto">
                         <table class="min-w-full divide-y divide-gray-200">
@@ -256,7 +260,7 @@
                                 <div id="detailItemEditor" class="hidden mb-3 rounded-md border border-blue-100 bg-blue-50 p-3">
                                     <div class="flex flex-col md:flex-row md:items-center gap-2">
                                         <input id="detailGoodsKw" class="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm" placeholder="输入货物条码、名称或规格进行模糊查询" autocomplete="off">
-                                        <input id="detailItemQty" class="w-full md:w-28 px-3 py-2 border border-gray-300 rounded-md text-sm" type="number" min="0.01" step="any" value="1" placeholder="数量">
+                                        <input id="detailItemQty" class="w-full md:w-28 px-3 py-2 border border-gray-300 rounded-md text-sm" type="number" min="1" step="1" inputmode="decimal" value="1" placeholder="数量">
                                         <button id="detailItemSaveBtn" class="px-3 py-2 rounded-md text-sm bg-blue-600 text-white hover:bg-blue-700" type="button">添加到申请单</button>
                                         <button id="detailItemCancelBtn" class="px-3 py-2 rounded-md text-sm border border-gray-300 text-gray-700 hover:bg-white" type="button">取消</button>
                                     </div>
@@ -539,7 +543,7 @@
                 if (!detailCtx || detailCtx.kind !== 'recent') return;
                 if (!detailSelectedGoods) return notify('请先从模糊查询结果中选择货物', 'error');
                 const quantity = Number(el('detailItemQty').value);
-                if (!(quantity > 0)) return notify('数量必须大于 0', 'error');
+                if (!(quantity >= 1)) return notify('数量不能小于 1（可含小数，如 1.5）', 'error');
                 const isEdit = !!detailEditingItem;
                 const url = 'api/requests/' + detailCtx.id + '/items' + (isEdit ? '/' + detailEditingItem.id : '');
                 try {
@@ -771,6 +775,9 @@
                     const params = new URLSearchParams();
                     const status = el('filterStatus').value;
                     if (status) params.set('status', status);
+                    // 仓库范围：空=当前仓库；0=未分配仓库；其它=指定仓库（管理员可含已停用仓库）
+                    const scopeValue = el('filterScope') ? el('filterScope').value : '';
+                    if (scopeValue !== '') params.set('warehouse_id', scopeValue);
                     const qs = params.toString();
                     const rows = await apiFetch('api/requests/' + (qs ? '?' + qs : ''));
                     if (seq !== recentSeq) return;
@@ -874,9 +881,12 @@
             async function loadArchive() {
                 const seq = ++archiveSeq;
                 try {
+                    const scopeValue = el('filterScope') ? el('filterScope').value : '';
+                    const scopeQs = scopeValue !== '' ? '&warehouse_id=' + encodeURIComponent(scopeValue) : '';
+                    const metaQs = scopeValue !== '' ? '?warehouse_id=' + encodeURIComponent(scopeValue) : '';
                     const [rows, meta] = await Promise.all([
-                        apiFetch('api/requests/archive/?page=' + archivePage + '&page_size=' + archivePageSize),
-                        apiFetch('api/requests/archive/meta').catch(function () { return null; })
+                        apiFetch('api/requests/archive/?page=' + archivePage + '&page_size=' + archivePageSize + scopeQs),
+                        apiFetch('api/requests/archive/meta' + metaQs).catch(function () { return null; })
                     ]);
                     if (seq !== archiveSeq) return;
                     renderArchive(rows);
@@ -930,9 +940,30 @@
                 });
             }
 
+            // 管理员：把已停用仓库加入「仓库范围」下拉——停用仓的遗留待办/归档仍可查看与驳回，
+            // 但「通过」由后端按停用仓拦截（不扣库）
+            async function loadInactiveWarehouseOptions() {
+                try {
+                    const sel = el('filterScope');
+                    if (!sel) return;
+                    const list = await apiFetch('api/warehouses/');
+                    (list || []).filter(function (w) { return !w.is_active; }).forEach(function (w) {
+                        if (sel.querySelector('option[value="' + w.id + '"]')) return;
+                        const opt = document.createElement('option');
+                        opt.value = String(w.id);
+                        opt.textContent = (w.name || w.code || ('仓库#' + w.id)) + '（已停用）';
+                        sel.appendChild(opt);
+                    });
+                } catch (error) {
+                    // 入口加载失败不影响主流程
+                }
+            }
+
             async function loadMeta() {
                 try {
-                    const meta = await apiFetch('api/requests/archive/meta');
+                    const scopeValue = el('filterScope') ? el('filterScope').value : '';
+                    const scopeQs = scopeValue !== '' ? '?warehouse_id=' + encodeURIComponent(scopeValue) : '';
+                    const meta = await apiFetch('api/requests/archive/meta' + scopeQs);
                     el('archiveMeta').textContent =
                         '归档阈值 ' + meta.archive_days + ' 天 · 已归档 ' + meta.archived_total + ' 条'
                         + (meta.last_run ? ' · 上次归档 ' + fmtTime(meta.last_run) : ' · 尚未归档过');
@@ -991,7 +1022,23 @@
                 el('tabRecent').addEventListener('click', function () { switchTab('recent'); });
                 el('tabArchived').addEventListener('click', function () { switchTab('archived'); });
                 el('filterStatus').addEventListener('change', function () { recentPage = 1; loadRecent(); });
+                el('filterScope').addEventListener('change', function () {
+                    recentPage = 1;
+                    archivePage = 1;
+                    loadMeta();
+                    loadRecent();
+                    loadArchive();
+                });
                 if (currentUser.role !== 'admin') el('archiveNowBtn').classList.add('hidden');
+                // 「未分配仓库」入口仅管理员可用（后端同样限制 warehouse_id=0 需管理员）
+                if (currentUser.role !== 'admin') {
+                    const unassignedOpt = el('filterScope') ? el('filterScope').querySelector('option[value="0"]') : null;
+                    if (unassignedOpt) unassignedOpt.remove();
+                } else {
+                    // 管理员：把已停用仓库也加入「仓库范围」，便于查看其遗留待办与归档
+                    // （停用仓允许查询与驳回；通过扣库由后端拒绝）
+                    loadInactiveWarehouseOptions();
+                }
                 el('archiveNowBtn').addEventListener('click', archiveNow);
                 el('recentPrevPageBtn').addEventListener('click', function () {
                     if (recentPage > 1) { recentPage -= 1; renderRecentPage(); }
@@ -1035,6 +1082,8 @@
                     closeDetail();
                     recentPage = 1;
                     archivePage = 1;
+                    // 切仓后回到"当前仓库"视图（未分配仓库与具体仓库无关，不随切仓保持）
+                    if (el('filterScope')) el('filterScope').value = '';
                     await loadMeta();
                     if (el('panelArchived') && !el('panelArchived').classList.contains('hidden')) {
                         await loadArchive();

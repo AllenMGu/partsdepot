@@ -202,8 +202,8 @@ Page({
     if (!description) return "请填写事由描述";
     for (let i = 0; i < d.goodsItems.length; i++) {
       const q = Number(d.goodsItems[i].qty);
-      if (d.goodsItems[i].qty === "" || isNaN(q) || q <= 0) {
-        return `请填写第 ${i + 1} 行货物（${d.goodsItems[i].name}）的数量（大于 0）`;
+      if (d.goodsItems[i].qty === "" || isNaN(q) || q < 1) {
+        return `请填写第 ${i + 1} 行货物（${d.goodsItems[i].name}）的数量（不能小于 1）`;
       }
     }
     return "";

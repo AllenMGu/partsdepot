@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-ewbskLSjvCbr/itbWYOq4ZN6KVCqAMqvSZQMawga6Io='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-S6x3c0b+WdSU9aJJNqUhQPJu69ccjQmN3HUkodHwqgU='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>入库单管理 - 备品备件管理系统</title>
     <!-- Tailwind CSS v3 -->
     <link href="assets/css/tailwind.css" rel="stylesheet">
@@ -306,7 +306,7 @@
                 </button>
             </div>
             
-            <form id="itemForm" class="space-y-4">
+            <form id="itemForm" class="space-y-4" novalidate>
                 <div>
                     <label for="goodsBarcode" class="block text-sm font-medium text-gray-700 mb-1">货物名称/条码 <span class="text-red-500">*</span></label>
                     <div class="flex">
@@ -356,7 +356,7 @@
                 
                 <div>
                     <label for="quantity" class="block text-sm font-medium text-gray-700 mb-1">数量 <span class="text-red-500">*</span></label>
-                    <input type="number" id="quantity" name="quantity" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent" placeholder="请输入数量" min="0.01" step="0.01" required>
+                    <input type="number" id="quantity" name="quantity" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent" placeholder="请输入数量" min="0" step="1" inputmode="decimal" required>
                 </div>
                 
                 <div>
@@ -397,6 +397,12 @@
         const goodsCacheKey = (wid, barcode) => `${wid}:${barcode}`;
         let goodsCache = new Map();
         let locationCache = new Map();
+        // 库位自动带出的并发保护：seq 每次请求/货物或库位变更都自增，
+        // 旧请求回来时 seq 不一致则丢弃，避免"货物 A 的慢响应覆盖货物 B 已选库位"；
+        // 用户手动改选库位后 manualPicked 置真，在途自动选择一律作废。
+        let locationAutoSeq = 0;
+        let locationAutoAllowed = true;
+        let locationManualPicked = false;
 
         function escapeHTML(value) {
             return String(value ?? '')
@@ -856,15 +862,26 @@
                     throw new Error('未找到明细项');
                 }
 
+                // 编辑模式：先作废在途的自动带出，并禁止自动选库位覆盖原库位
+                // （只有用户主动换货——重新搜索或输入条码——才恢复自动带出）
+                locationAutoAllowed = false;
+                locationManualPicked = true;
+                locationAutoSeq++;
+
                 // 填充表单
                 document.getElementById('goodsBarcode').value = item.goods_barcode;
-                document.getElementById('locationCode').value = item.location_code;
                 document.getElementById('quantity').value = item.quantity;
                 document.getElementById('unitPrice').value = item.unit_price;
                 document.getElementById('itemRemark').value = item.remark || '';
 
-                // 显示货物信息
+                // 显示货物信息（此时不会自动改库位）
                 await validateGoods(item.goods_barcode);
+
+                // 确保库位下拉已加载，再回填该明细的原库位（只改数量时库位保持不变）
+                if (document.getElementById('locationCode').options.length <= 1) {
+                    await loadLocationsByWarehouse(goodsWarehouseId());
+                }
+                document.getElementById('locationCode').value = item.location_code;
 
                 // 显示库位信息
                 if (locationCache.has(item.location_code)) {
@@ -927,6 +944,9 @@
         // 加载当前仓库下的库位数据
         async function loadLocationsByWarehouse(warehouseId) {
             try {
+                const locationSelect = document.getElementById('locationCode');
+                // 刷新下拉时保留用户当前选择（此前重建选项会把已选/手选库位清空）
+                const selectedBefore = locationSelect.value;
                 const response = await fetch(`${API_BASE_URL}/locations/?warehouse_id=${warehouseId}`, {
                     headers: getHeaders()
                 });
@@ -937,7 +957,6 @@
 
                 const locationList = await response.json();
                 if (warehouseId !== goodsWarehouseId()) return [];
-                const locationSelect = document.getElementById('locationCode');
 
                 // 清空下拉框
                 locationSelect.innerHTML = '<option value="">请选择库位</option>';
@@ -954,6 +973,17 @@
                 locationList.forEach(location => {
                     locationCache.set(location.location_code, location);
                 });
+
+                // 恢复刷新前选中的库位（若该库位仍存在，且期间没有新选择）
+                if (selectedBefore && !locationSelect.value) {
+                    const stillExists = Array.prototype.some.call(
+                        locationSelect.options, opt => opt.value === selectedBefore);
+                    if (stillExists) {
+                        locationSelect.value = selectedBefore;
+                        const loc = locationCache.get(selectedBefore);
+                        if (loc) showLocationInfo(loc);
+                    }
+                }
 
                 return locationList;
             } catch (error) {
@@ -973,6 +1003,10 @@
             document.getElementById('addItemModal').dataset.editItemId = '';
             document.querySelector('#addItemModal h3').textContent = '添加入库明细';
             document.getElementById('submitItem').textContent = '添加';
+            // 新增明细：允许按库存自动带出库位
+            locationAutoAllowed = true;
+            locationManualPicked = false;
+            locationAutoSeq++;
 
             // 加载当前仓库下的库位数据
             if (goodsWarehouseId()) {
@@ -982,30 +1016,68 @@
             }
         }
 
-        // 自动填充库位编码
+        // 根据库存自动带出库位：优先能覆盖当前数量的库位，其次库存最多的库位；下拉框仍可手动改选
         async function autoFillLocationCode() {
+            // 编辑已有明细时默认保留原库位（只有用户主动换货才允许自动改选）
+            if (!locationAutoAllowed) return;
+            // 请求版本 + 货物快照：响应回来时若货物已换、或已有更新的请求、或用户手选过库位，
+            // 一律丢弃本次结果（避免慢响应覆盖用户当前选择 / 其它货物的库位）
+            const seq = ++locationAutoSeq;
+            const barcode = document.getElementById('goodsBarcode').value.trim();
+            const stillValid = () => {
+                if (seq !== locationAutoSeq) return false;
+                if (locationManualPicked) return false;
+                return document.getElementById('goodsBarcode').value.trim() === barcode;
+            };
             try {
-                // 调用API获取库位列表
-                const response = await fetch(`${API_BASE_URL}/locations/?warehouse_id=${goodsWarehouseId()}`, {
+                const warehouseId = goodsWarehouseId();
+                const select = document.getElementById('locationCode');
+                if (!barcode || !warehouseId || !select) return;
+
+                // 确保库位下拉已加载
+                if (select.options.length <= 1) await loadLocationsByWarehouse(warehouseId);
+                if (!stillValid() || warehouseId !== goodsWarehouseId()) return;
+
+                // 查询该货物在当前仓库各库位的库存
+                const response = await fetch(`${API_BASE_URL}/stock/?warehouse_id=${warehouseId}&goods_barcode=${encodeURIComponent(barcode)}`, {
                     headers: getHeaders()
                 });
+                if (!response.ok) return;
+                const stockData = await response.json();
+                if (!stillValid() || warehouseId !== goodsWarehouseId()) return;
 
-                if (!response.ok) {
-                    throw new Error('获取库位信息失败');
+                const rows = (Array.isArray(stockData) ? stockData : [])
+                    .filter(r => r.warehouse_id === warehouseId && r.goods_barcode === barcode && (parseFloat(r.quantity) || 0) > 0)
+                    .sort((a, b) => (parseFloat(b.quantity) || 0) - (parseFloat(a.quantity) || 0));
+
+                if (!rows.length) {
+                    // 该货物暂无库存：不预选库位，交由用户手动选择
+                    select.value = '';
+                    document.getElementById('locationInfo').classList.add('hidden');
+                    return;
                 }
 
-                const locationList = await response.json();
+                const qty = parseFloat(document.getElementById('quantity').value) || 0;
+                const enough = rows.filter(r => (parseFloat(r.quantity) || 0) >= qty);
+                const best = (enough.length ? enough : rows)[0];
 
-                if (locationList.length > 0) {
-                    // 选择第一个可用库位
-                    const defaultLocation = locationList[0];
-                    document.getElementById('locationCode').value = defaultLocation.location_code;
-                    locationCache.set(defaultLocation.location_code, defaultLocation);
-                    showLocationInfo(defaultLocation);
+                // 回写前最后一次校验：保证写入的是"当前货物、当前请求"的库位
+                if (!stillValid()) return;
+                select.value = best.location_code;
+
+                let loc = locationCache.get(best.location_code);
+                if (!loc) {
+                    loc = {
+                        location_code: best.location_code,
+                        name: best.location_name || best.location_code,
+                        warehouse_id: warehouseId
+                    };
+                    locationCache.set(best.location_code, loc);
                 }
+                showLocationInfo(loc);
             } catch (error) {
                 console.error('自动填充库位失败:', error);
-                // 库位自动填充失败不显示错误，允许用户手动选择
+                // 自动带出失败不提示，允许用户手动选择库位
             }
         }
         
@@ -1018,8 +1090,17 @@
             const remark = document.getElementById('itemRemark').value.trim();
 
             // 验证输入
-            if (!goodsBarcode || !locationCode || !quantity || quantity <= 0) {
+            if (!goodsBarcode || !locationCode) {
                 showToast('请填写完整的信息', 'error');
+                return;
+            }
+            // 表单已关闭浏览器原生校验（novalidate）以支持数量小数，单价精度改由脚本校验（最多两位小数）
+            if (unitPrice !== null && Math.abs(unitPrice * 100 - Math.round(unitPrice * 100)) > 1e-6) {
+                showToast('单价最多两位小数', 'error');
+                return;
+            }
+            if (!quantity || quantity <= 0) {
+                showToast('数量必须大于 0', 'error');
                 return;
             }
 
@@ -1212,6 +1293,9 @@
         // 选择货物
         async function selectGoods(goods) {
             if (goods.warehouse_id !== goodsWarehouseId()) return showToast("货物不属于该单据仓库，请重新搜索", "error");
+            // 用户主动换货：允许重新按库存自动带出库位
+            locationAutoAllowed = true;
+            locationManualPicked = false;
             // 填充货物条码输入框
             document.getElementById('goodsBarcode').value = goods.barcode;
             // 显示货物信息
@@ -1630,6 +1714,10 @@
             
             // 货物条码输入
             document.getElementById('goodsBarcode').addEventListener('input', function() {
+                // 货物变化：作废在途的库位自动带出，清除"手动改选"标记，并允许重新自动选库位
+                locationAutoSeq++;
+                locationManualPicked = false;
+                locationAutoAllowed = true;
                 if (this.value.trim()) {
                     validateGoods(this.value.trim());
                 } else {
@@ -1650,6 +1738,9 @@
 
             // 库位编码选择
             document.getElementById('locationCode').addEventListener('change', function() {
+                // 用户手动改选库位：标记为手动，并作废在途的自动带出响应
+                locationManualPicked = true;
+                locationAutoSeq++;
                 if (this.value.trim()) {
                     validateLocation(this.value.trim());
                 } else {
