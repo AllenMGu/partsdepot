@@ -330,12 +330,12 @@ class RequestItemSubmit(BaseModel):
     """申请单货物行：客户端只提交 条码+数量；名称/规格/单位由后端按条码查库填充，
     不接收客户端快照字段（防伪造：真实条码配假名称、或提交不存在的条码）。"""
     barcode: str = Field(..., min_length=1, max_length=100, description="货物条码（必须存在于货物表）")
-    quantity: float = Field(..., gt=0, description="数量（>0）")
+    quantity: float = Field(..., ge=1, description="数量（≥1，可含小数，如 1.5）")
 
 class RequestItemEdit(BaseModel):
     """管理员编辑申请单明细；名称/规格/单位仍由条码对应的货物档案生成。"""
     barcode: str = Field(..., min_length=1, max_length=100)
-    quantity: float = Field(..., gt=0)
+    quantity: float = Field(..., ge=1, description="数量（≥1，可含小数，如 1.5）")
 
 class PublicStockLookup(BaseModel):
     warehouse_id: int = Field(..., gt=0, description="启用仓库ID")

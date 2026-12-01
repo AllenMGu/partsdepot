@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-S6x3c0b+WdSU9aJJNqUhQPJu69ccjQmN3HUkodHwqgU='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-Ap+h+AqwUTl35r/yWBnstnQtSVMIw3gHSDEITQLDAk4='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>入库单管理 - 备品备件管理系统</title>
     <!-- Tailwind CSS v3 -->
     <link href="assets/css/tailwind.css" rel="stylesheet">
@@ -403,6 +403,8 @@
         let locationAutoSeq = 0;
         let locationAutoAllowed = true;
         let locationManualPicked = false;
+        // 库位下拉刷新的请求版本：过期响应直接丢弃，避免旧列表覆盖期间的手选
+        let locationListSeq = 0;
 
         function escapeHTML(value) {
             return String(value ?? '')
@@ -943,10 +945,9 @@
 
         // 加载当前仓库下的库位数据
         async function loadLocationsByWarehouse(warehouseId) {
+            const seq = ++locationListSeq;
             try {
                 const locationSelect = document.getElementById('locationCode');
-                // 刷新下拉时保留用户当前选择（此前重建选项会把已选/手选库位清空）
-                const selectedBefore = locationSelect.value;
                 const response = await fetch(`${API_BASE_URL}/locations/?warehouse_id=${warehouseId}`, {
                     headers: getHeaders()
                 });
@@ -956,7 +957,12 @@
                 }
 
                 const locationList = await response.json();
-                if (warehouseId !== goodsWarehouseId()) return [];
+                // 过期响应（已有更新的库位加载请求）或仓库已变：丢弃，避免旧列表覆盖当前选择
+                if (seq !== locationListSeq || warehouseId !== goodsWarehouseId()) return [];
+
+                // 重建前读取"此刻"的选择——请求期间用户可能已经手选了其它库位，
+                // 不能用请求发出前的快照（那会把 M01 改回 C01，或把 M01 清空）
+                const selectedNow = locationSelect.value;
 
                 // 清空下拉框
                 locationSelect.innerHTML = '<option value="">请选择库位</option>';
@@ -974,13 +980,13 @@
                     locationCache.set(location.location_code, location);
                 });
 
-                // 恢复刷新前选中的库位（若该库位仍存在，且期间没有新选择）
-                if (selectedBefore && !locationSelect.value) {
+                // 恢复重建前的选择（若该库位在新列表中仍存在）
+                if (selectedNow && !locationSelect.value) {
                     const stillExists = Array.prototype.some.call(
-                        locationSelect.options, opt => opt.value === selectedBefore);
+                        locationSelect.options, opt => opt.value === selectedNow);
                     if (stillExists) {
-                        locationSelect.value = selectedBefore;
-                        const loc = locationCache.get(selectedBefore);
+                        locationSelect.value = selectedNow;
+                        const loc = locationCache.get(selectedNow);
                         if (loc) showLocationInfo(loc);
                     }
                 }

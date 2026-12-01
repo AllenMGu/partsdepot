@@ -330,8 +330,12 @@ async def get_check_orders(
     wid = scoped_warehouse_id(db, current_user, warehouse_id)
     query = query.filter(CheckOrderHeader.warehouse_id == wid)
 
+    # 已作废（删除）的盘点单保留在库中以占用单号，但不在列表中出现；
+    # 仅当显式按 CANCELLED 查询时才返回（便于排查历史单号）
     if status:
         query = query.filter(CheckOrderHeader.status == status)
+    else:
+        query = query.filter(CheckOrderHeader.status != "CANCELLED")
 
     if start_date:
         start_datetime = datetime.strptime(start_date, "%Y-%m-%d")
@@ -382,7 +386,7 @@ async def get_check_order_detail(
 ):
     # 查询盘点单
     order = db.query(CheckOrderHeader).filter(CheckOrderHeader.id == order_id).first()
-    if not order:
+    if not order or order.status == "CANCELLED":
         raise HTTPException(status_code=404, detail="盘点单不存在")
 
     # 只读详情（评审第 9 轮 P2）：校验仓库授权与启用即可，保留跨仓查看能力；
@@ -440,6 +444,8 @@ async def add_check_order_item(
         raise HTTPException(status_code=404, detail="盘点单不存在")
 
     # 检查盘点单状态
+    if order.status == "CANCELLED":
+        raise HTTPException(status_code=400, detail="盘点单已删除，无法添加明细")
     if order.status == "COMPLETED":
         raise HTTPException(status_code=400, detail="盘点单已完成，无法添加明细")
 
@@ -542,6 +548,8 @@ async def complete_check_order(
         raise HTTPException(status_code=404, detail="盘点单不存在")
 
     # 检查盘点单状态（持锁后判定：并发完成中先提交者置 COMPLETED，后到者在此被拒）
+    if order.status == "CANCELLED":
+        raise HTTPException(status_code=400, detail="盘点单已删除，无法完成")
     if order.status == "COMPLETED":
         raise HTTPException(status_code=400, detail="盘点单已完成")
 
@@ -626,6 +634,39 @@ async def complete_check_order(
         "message": "盘点完成"
     }
 
+# ===== 盘点单删除路由（2026-12 新增，与入库/出库单删除规则对齐） =====
+# 删除盘点单
+@router_orders.delete("/check-orders/{order_id}", summary="删除盘点单")
+async def delete_check_order(
+    order_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """删除盘点单（仅限未完成的盘点单：待盘点 DRAFT / 盘点中 IN_PROGRESS）。
+
+    已完成盘点单的差异已回写库存，属业务凭据，不允许删除。
+    删除采用"作废保留"：状态置 CANCELLED 并从列表/详情隐藏，单据头与明细保留在库中——
+    因为单号按"当天现存最大流水号 + 1"生成，硬删除会让当天的号被重复使用，破坏流水可追溯性。
+    """
+    # 行级锁：与"并发完成"串行化，避免删除瞬间单据被并发完成
+    order = lock_order_header(db, CheckOrderHeader, order_id)
+    if not order or order.status == "CANCELLED":
+        raise HTTPException(status_code=404, detail="盘点单不存在")
+
+    if order.status == "COMPLETED":
+        raise HTTPException(status_code=400, detail="盘点单已完成，无法删除")
+
+    # 权限校验（与录入/完成一致）：须有该仓授权且属于"当前选择的仓库"
+    _require_current_warehouse_for_check_order(db, current_user, order)
+    if current_user.role != UserRole.ADMIN and order.operator_id != current_user.id:
+        raise HTTPException(status_code=403, detail="无权限删除此盘点单")
+
+    # 作废保留（占用原单号，避免当天号段复用）
+    order.status = "CANCELLED"
+    db.commit()
+
+    return {"message": "盘点单已删除"}
+
 # ===== 原 main.py 块: 导出盘点报告路由 =====
 # 导出盘点报告
 @router_orders.get("/check-orders/{order_id}/export", summary="导出盘点报告")
@@ -636,7 +677,7 @@ async def export_check_order(
 ):
     # 查询盘点单
     order = db.query(CheckOrderHeader).filter(CheckOrderHeader.id == order_id).first()
-    if not order:
+    if not order or order.status == "CANCELLED":
         raise HTTPException(status_code=404, detail="盘点单不存在")
 
     # 只读详情（评审第 9 轮 P2）：校验仓库授权与启用即可，保留跨仓查看能力；
