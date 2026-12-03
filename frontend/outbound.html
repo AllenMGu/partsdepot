@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-96+THZmY2HzJUylxpg2DhDSJcZ6KuxD3/JbRK8zUrEQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-NUsLE4qw3BXUCcQAYrHB/ZdGpKLx3h7ivB1QXtpWu5c='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>出库单管理 - 备品备件管理系统</title>
     <!-- Tailwind CSS v3 -->
     <link href="assets/css/tailwind.css" rel="stylesheet">
@@ -407,6 +407,16 @@
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
         }
+
+        // 草稿单操作权限：管理员/本仓主管可操作本仓库任意草稿单，操作员仅能操作自己创建的单据
+        // （与后端 delete/update 规则一致，避免显示出点了必报 403 的按钮）
+        function canManageOrder(order) {
+            const user = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : null;
+            if (!user) return false;
+            const role = String(user.role || '').toLowerCase();
+            if (role === 'admin' || role === 'supervisor') return true;
+            return order.operator_id === user.id;
+        }
         
         // 页面初始化
         function pageInit() {
@@ -547,7 +557,7 @@
                             <button data-act="view" data-id="${Number(order.id) || 0}" class="text-primary hover:text-secondary mr-3">
                                 <i class="fa fa-eye"></i> 查看
                             </button>
-                            ${order.status === 'DRAFT' ? `
+                            ${order.status === 'DRAFT' && canManageOrder(order) ? `
                                 <button data-act="edit" data-id="${Number(order.id) || 0}" class="text-green-600 hover:text-green-700 mr-3">
                                     <i class="fa fa-edit"></i> 编辑
                                 </button>
