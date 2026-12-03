@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-QIA2sR7L38Q9Gw581H/AWqPJZq78xuxEJ1Ta54lc348='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdn.jsdelivr.net https://unpkg.com 'sha256-RYgpC5H45nKW3OIu7Q4Pa0dttLWKFmOWuMmri48OERM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>仪表盘 - 备品备件管理系统</title>
     <!-- Tailwind CSS v3 -->
     <link href="assets/css/tailwind.css" rel="stylesheet">
@@ -157,9 +157,7 @@
                         </div>
                     </div>
                     <div class="mt-4 flex items-center text-sm">
-                        <span class="text-green-500 flex items-center">
-                            <i class="fa fa-arrow-up mr-1"></i> 12%
-                        </span>
+                        <span id="trendGoods" class="text-gray-400 flex items-center">—</span>
                         <span class="text-gray-500 ml-2">较上月</span>
                     </div>
                 </div>
@@ -176,9 +174,7 @@
                         </div>
                     </div>
                     <div class="mt-4 flex items-center text-sm">
-                        <span class="text-green-500 flex items-center">
-                            <i class="fa fa-arrow-up mr-1"></i> 5%
-                        </span>
+                        <span id="trendStock" class="text-gray-400 flex items-center">—</span>
                         <span class="text-gray-500 ml-2">较上月</span>
                     </div>
                 </div>
@@ -195,9 +191,7 @@
                         </div>
                     </div>
                     <div class="mt-4 flex items-center text-sm">
-                        <span class="text-red-500 flex items-center">
-                            <i class="fa fa-arrow-down mr-1"></i> 3%
-                        </span>
+                        <span id="trendInbound" class="text-gray-400 flex items-center">—</span>
                         <span class="text-gray-500 ml-2">较上月</span>
                     </div>
                 </div>
@@ -214,9 +208,7 @@
                         </div>
                     </div>
                     <div class="mt-4 flex items-center text-sm">
-                        <span class="text-green-500 flex items-center">
-                            <i class="fa fa-arrow-up mr-1"></i> 8%
-                        </span>
+                        <span id="trendOutbound" class="text-gray-400 flex items-center">—</span>
                         <span class="text-gray-500 ml-2">较上月</span>
                     </div>
                 </div>
@@ -595,7 +587,67 @@
                 alert('切换仓库失败，请重试');
             }
         }
+
+        // 嵌入式（SPA 外框）场景：切仓发生在父页面顶部，父页面切换后会写 localStorage.user，
+        // 同源 iframe 会收到 storage 事件 → 同步当前仓库并刷新仪表盘。
+        // 此前 iframe 不监听，切换任意仓库后数据都停在旧仓库，看起来"所有仓库都一样"。
+        async function syncCurrentWarehouse(warehouseId) {
+            currentWarehouseId = warehouseId;
+            try {
+                const list = await fetch(`${API_BASE_URL}/users/${currentUser.id}/warehouses`, {
+                    headers: getAuthHeaders()
+                }).then(handleResponse);
+                const wh = (list || []).find(w => w.id === warehouseId);
+                if (wh) {
+                    currentWarehouseName = wh.name;
+                    const nameEl = document.getElementById('currentWarehouse');
+                    if (nameEl) nameEl.textContent = wh.name;
+                }
+            } catch (error) {
+                // 名称同步失败不阻塞数据刷新
+            }
+            const listEl = document.getElementById('warehouseList');
+            if (listEl) {
+                listEl.querySelectorAll('a').forEach(a => {
+                    a.className = a.dataset.warehouseId == warehouseId
+                        ? 'block px-4 py-2 text-sm bg-primary text-white'
+                        : 'block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100';
+                });
+            }
+            await loadDashboardData();
+        }
+
+        window.addEventListener('storage', function (event) {
+            if (event.key !== 'user' || !event.newValue || !currentUser) return;
+            let user = null;
+            try { user = JSON.parse(event.newValue); } catch (e) { return; }
+            if (!user || !user.current_warehouse_id) return;
+            if (user.current_warehouse_id === currentWarehouseId) return;
+            syncCurrentWarehouse(user.current_warehouse_id);
+        });
         
+        // 渲染"较上月"涨跌幅：上月为 0 时显示"新增"/"—"，避免除零或展示假数据
+        function renderTrend(elementId, current, previous) {
+            const el = document.getElementById(elementId);
+            if (!el) return;
+            let icon = '';
+            let text = '—';
+            let cls = 'text-gray-400 flex items-center';
+            if (previous > 0) {
+                const pct = (current - previous) / previous * 100;
+                const up = pct >= 0;
+                text = Math.abs(pct).toFixed(0) + '%';
+                icon = up ? 'fa-arrow-up' : 'fa-arrow-down';
+                cls = (up ? 'text-green-500' : 'text-red-500') + ' flex items-center';
+            } else if (current > 0) {
+                text = '新增';
+                icon = 'fa-arrow-up';
+                cls = 'text-green-500 flex items-center';
+            }
+            el.className = cls;
+            el.innerHTML = (icon ? '<i class="fa ' + icon + ' mr-1"></i>' : '') + text;
+        }
+
         // 加载仪表盘数据
         let dashboardLoadSeq = 0;
         async function loadDashboardData() {
@@ -632,29 +684,43 @@
                 const now = new Date();
                 const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
                 const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-                
-                const inboundMonthly = inboundOrders.filter(order => {
-                    const orderTime = new Date(order.create_time);
-                    return order.warehouse_id === currentWarehouseId &&
-                        orderTime >= monthStart && orderTime < monthEnd;
-                });
-                
-                const outboundMonthly = outboundOrders.filter(order => {
-                    const orderTime = new Date(order.create_time);
-                    return order.warehouse_id === currentWarehouseId &&
-                        orderTime >= monthStart && orderTime < monthEnd;
-                });
-                
+                const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
                 // 反馈（2026-11）：本月入库/出库量应为“实际数量合计”，不是明细行数
                 const orderQty = (order) => Number(
                     (order.total_quantity !== undefined && order.total_quantity !== null)
                         ? order.total_quantity : (order.item_count || 0)) || 0;
-                const inboundCount = inboundMonthly.reduce((sum, order) => sum + orderQty(order), 0);
-                const outboundCount = outboundMonthly.reduce((sum, order) => sum + orderQty(order), 0);
-                
+                const sumMonthQty = (orders, from, to) => orders.filter(order => {
+                    const orderTime = new Date(order.create_time);
+                    return order.warehouse_id === currentWarehouseId &&
+                        orderTime >= from && orderTime < to;
+                }).reduce((sum, order) => sum + orderQty(order), 0);
+
+                const inboundCount = sumMonthQty(inboundOrders, monthStart, monthEnd);
+                const outboundCount = sumMonthQty(outboundOrders, monthStart, monthEnd);
+                const inboundPrev = sumMonthQty(inboundOrders, prevMonthStart, monthStart);
+                const outboundPrev = sumMonthQty(outboundOrders, prevMonthStart, monthStart);
+
                 document.getElementById('monthlyInbound').textContent = inboundCount.toLocaleString();
                 document.getElementById('monthlyOutbound').textContent = outboundCount.toLocaleString();
-                
+
+                // 「较上月」按当前仓库真实数据计算（此前是写死的 12%/5%/3%/8%，各仓库完全相同）：
+                // 库存用本月出入库净变化回推上月末；品种扣掉本月新建的货物
+                const goodsCur = uniqueGoods.size;
+                const goodsCreatedThisMonth = new Set(
+                    goods.filter(g => {
+                        const t = new Date(g.create_time);
+                        return t >= monthStart && t < monthEnd && uniqueGoods.has(g.barcode);
+                    }).map(g => g.barcode)
+                ).size;
+                const goodsPrev = Math.max(0, goodsCur - goodsCreatedThisMonth);
+                const stockPrev = totalStock - (inboundCount - outboundCount);
+
+                renderTrend('trendGoods', goodsCur, goodsPrev);
+                renderTrend('trendStock', totalStock, stockPrev);
+                renderTrend('trendInbound', inboundCount, inboundPrev);
+                renderTrend('trendOutbound', outboundCount, outboundPrev);
+
                 updateTrendSeries(inboundOrders, outboundOrders);
                 updateCategorySeries(warehouseStocks, goods);
                 renderCharts();

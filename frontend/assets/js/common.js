@@ -343,6 +343,36 @@ async function switchWarehouse(warehouseId) {
     }
 }
 
+// 嵌入式（SPA 外框）场景：切仓发生在父页面顶部，父页面切换后写 localStorage.user，
+// 同源子页面会收到 storage 事件。这里同步本地当前仓库并执行页面注册的切仓处理，
+// 避免"父页面已切仓、嵌入页面数据仍停在旧仓库"（仪表盘会看起来所有仓库都一样）。
+window.addEventListener('storage', function (event) {
+    if (event.key !== 'user' || !event.newValue) return;
+    let user = null;
+    try { user = JSON.parse(event.newValue); } catch (e) { return; }
+    if (!user || !user.current_warehouse_id || !currentUser) return;
+    const previous = currentUser.current_warehouse_id;
+    if (previous === user.current_warehouse_id) return;
+    currentUser.current_warehouse_id = user.current_warehouse_id;
+    currentWarehouse = (userWarehouses || []).find(function (w) {
+        return w.id === user.current_warehouse_id;
+    }) || currentWarehouse;
+    try {
+        updateWarehouseDisplay();
+        updateWarehouseList();
+    } catch (e) {
+        // 显示更新失败不阻塞数据刷新
+    }
+    const handlers = (window.__warehouseSwitchHandlers || []).slice();
+    handlers.forEach(function (fn) {
+        Promise.resolve().then(function () {
+            return fn(user.current_warehouse_id, previous);
+        }).catch(function (err) {
+            console.error('storage 切仓刷新失败:', err);
+        });
+    });
+});
+
 // 用户菜单交互
 function setupUserMenu() {
     const userMenu = document.getElementById('userMenu');
