@@ -639,13 +639,13 @@ async def delete_inbound_order(
         if order.status != "DRAFT":
             raise HTTPException(status_code=400, detail="仅允许删除草稿状态的入库单")
 
-        # 权限检查（评审第 6 轮 P2：删除同样须有目标仓库授权，管理员跨仓豁免；
-        # 保留原有"仅单据所有人可删"限制，撤销仓库授权后不得再删旧单据）
+        # 权限检查（评审第 6 轮 P2：删除同样须有目标仓库授权，管理员跨仓豁免）。
+        # 2026-12 反馈：同仓主管可删除本仓库任意草稿单（跨人协作场景）；操作员仍仅能删
+        # 自己创建的单据；仓库授权已由 require_inventory_write 校验，不存在越仓删除。
         require_inventory_write(db, current_user, order.warehouse_id)
-        if current_user.role != UserRole.ADMIN:
-            # 检查订单是否属于当前用户
+        if current_user.role not in (UserRole.ADMIN, UserRole.SUPERVISOR):
             if order.operator_id != current_user.id:
-                raise HTTPException(status_code=403, detail="无权限删除此入库单")
+                raise HTTPException(status_code=403, detail="仅创建人或本仓库主管可删除此入库单")
 
         # 删除订单（包括所有明细项）
         db.delete(order)
