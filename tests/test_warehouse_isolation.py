@@ -66,6 +66,30 @@ class WarehouseIsolationTest(unittest.TestCase):
         self._call("POST", "/goods/", {"warehouse_id": self.wh2, "barcode": "OTHER", "name": "越权"}, auth=self.supervisor_auth, expected=403)
         self._call("POST", "/goods/", {"barcode": "SAME", "name": "重复"}, auth=self.supervisor_auth, expected=400)
 
+    def test_supervisor_can_delete_other_users_draft_order(self):
+        """2026-12 反馈：同仓主管可删除本仓库任意草稿单（跨人协作），操作员/访客仍受限。
+
+        背景：出库单删除原为"仅创建人或管理员"，同仓库主管看到他人草稿单的删除按钮却报 403。
+        """
+        self._call("POST", f"/users/{self.admin_id}/switch-warehouse?warehouse_id={self.wh1}")
+        a = self._call("POST", "/outbound-orders/", {"customer": "主管删单验证A"})
+        b = self._call("POST", "/outbound-orders/", {"customer": "主管删单验证B"})
+        self.assertNotEqual(a["operator_id"], self.supervisor)   # 创建人不是主管本人
+        # 主管删除他人草稿 → 允许
+        self._call("DELETE", f"/outbound-orders/{a['id']}", auth=self.supervisor_auth)
+        # 访客无库存操作权限 → 403
+        self._call("DELETE", f"/outbound-orders/{b['id']}", auth=self.viewer_auth, expected=403)
+        # 管理员清理
+        self._call("DELETE", f"/outbound-orders/{b['id']}")
+
+    def test_supervisor_cannot_delete_draft_in_other_warehouse(self):
+        """跨仓保护：主管只能删自己仓库的草稿单，他仓库仍 403。"""
+        self._call("POST", f"/users/{self.admin_id}/switch-warehouse?warehouse_id={self.wh2}")
+        other = self._call("POST", "/outbound-orders/", {"customer": "跨仓删单验证"})
+        self._call("DELETE", f"/outbound-orders/{other['id']}", auth=self.supervisor_auth, expected=403)
+        self._call("DELETE", f"/outbound-orders/{other['id']}")
+        self._call("POST", f"/users/{self.admin_id}/switch-warehouse?warehouse_id={self.wh1}")
+
     def test_legacy_request_item_uses_the_only_active_warehouse(self):
         req = self._call("POST", "/requests/", {"applicant_name": "历史申请", "description": "未指定仓库"}, expected=201)
         path = f"/requests/{req['id']}/items"
