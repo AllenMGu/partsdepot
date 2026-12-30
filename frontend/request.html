@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-y7g1KgHAfJD3x3i8UKA1Luc7hXcHuOkh6REWTfR6Z0I='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-6BC1y/7CWScU8Zrxzg2dFeH9TjkT5gBNZAHjvZ5iZ50='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>申请提交 - 备品备件管理系统</title>
     <link href="assets/css/tailwind.css" rel="stylesheet">
     <link href="assets/css/font-awesome.min.css" rel="stylesheet">
@@ -469,6 +469,14 @@
                 focusRowSearch(row);
             });
 
+            // 2026-12-30：打开页面默认带一行货物行，申请人可直接搜索选择备件
+            //（货物为必填项，默认行减少一次"添加货物行"点击；不自动聚焦避免页面跳动）
+            function addDefaultGoodsRow() {
+                goodsRows.push({ rowId: ++rowIdSeq, picked: false, g: null, qty: '', keyword: '' });
+                renderGoodsTable();
+            }
+            addDefaultGoodsRow();
+
             async function searchRowGoods(i, input) {
                 const row = goodsRows[i];
                 const keyword = (input ? input.value : '').trim();
@@ -646,7 +654,7 @@
                 form.reset();
                 goodsRows.length = 0;
                 panelOwner = null;
-                renderGoodsTable();
+                addDefaultGoodsRow();
                 goodsResults.classList.add('hidden');
                 goodsResults.innerHTML = '';
                 goodsStatus.classList.add('hidden');
