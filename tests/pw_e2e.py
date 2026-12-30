@@ -96,7 +96,9 @@ with sync_playwright() as p:
     page.goto(BASE + "/request.html")
     page.wait_for_selector("#addGoodsRowBtn")
     check("提交页：可见『添加货物行』按钮", page.is_visible("#addGoodsRowBtn"))
-    check("提交页：初始无货物行", page.query_selector_all("#goodsTableBody tr") == [])
+    # 2026-12-30 业务调整：打开页面默认带一行未选择的货物行（货物必填，减少一次点击）
+    check("提交页：初始默认一行未选货物行", page.locator("#goodsTableBody tr").count() == 1
+          and page.locator("#goodsSearchResults").evaluate("el => el.classList.contains('hidden')"))
     # 申请仓库下拉（v2 通过即扣库存：提交时必选仓库）——双仓环境（评审 P1：展示仓库=扣减仓库）
     page.wait_for_selector("#warehouseId option:not([value=''])", timeout=5000, state="attached")
     check("提交页：申请仓库下拉已加载并默认选中",
@@ -203,6 +205,8 @@ with sync_playwright() as p:
     page.click("#addGoodsRowBtn")
     page.fill("#applicantName", "浏览器申请人B")
     page.fill("#description", "一行已选 + 一行未选")
+    # 2026-12-30 业务调整：部门必填，提交前需选择
+    page.select_option("#department", "工程管理部")
     page.click("#submitBtn")
     page.wait_for_selector("#successPanel:not(.hidden)")
     check("提交页：未选择备件的行不阻断提交（只提交已选行）", True)
@@ -293,7 +297,8 @@ with sync_playwright() as p:
             " return tr ? tr.dataset.rowId : null; }")
 
     page.click("#addGoodsRowBtn")
-    new_row_id = page.evaluate("() => document.querySelector('#goodsTableBody tr').dataset.rowId")
+    # 2026-12-30：页面默认带一行货物行，新添加的行是最后一行
+    new_row_id = page.evaluate("() => document.querySelector('#goodsTableBody tr:last-child').dataset.rowId")
     check("聚焦：添加行后焦点落在该行输入框", focused_row_id() == new_row_id, str(focused_row_id()))
 
     page.locator("#goodsTableBody tr:nth-child(1) input[type=text]").fill("轴承")
