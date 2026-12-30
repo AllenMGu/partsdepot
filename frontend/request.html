@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-88pQ2fBA5WKEKNzLCfA3sz+MGgAeKibXOsMntJtG5Z4='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-y7g1KgHAfJD3x3i8UKA1Luc7hXcHuOkh6REWTfR6Z0I='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>申请提交 - 备品备件管理系统</title>
     <link href="assets/css/tailwind.css" rel="stylesheet">
     <link href="assets/css/font-awesome.min.css" rel="stylesheet">
@@ -42,10 +42,10 @@
                                        placeholder="您的姓名" required>
                             </div>
                             <div>
-                                <label for="department" class="block text-sm font-medium text-gray-700 mb-1">部门</label>
+                                <label for="department" class="block text-sm font-medium text-gray-700 mb-1">部门 <span class="text-red-500">*</span></label>
                                 <select id="department" name="department"
-                                        class="w-full px-4 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all-300">
-                                    <option value="">请选择部门（选填）</option>
+                                        class="w-full px-4 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all-300" required>
+                                    <option value="">请选择部门</option>
                                     <option value="行政事务部">行政事务部</option>
                                     <option value="工程管理部">工程管理部</option>
                                     <option value="安全管理部">安全管理部</option>
@@ -68,7 +68,7 @@
                         </div>
 
                         <div id="goodsSection">
-                            <label class="block text-sm font-medium text-gray-700 mb-1">相关货物 <span class="text-xs text-gray-400">选填 · 可添加多行 · 选择备件后显示可用库存</span></label>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">相关货物 <span class="text-red-500">*</span> <span class="text-xs text-gray-400">必填 · 可添加多行 · 选择备件后显示可用库存</span></label>
                             <div class="border border-gray-200 rounded-md overflow-hidden">
                                 <table class="w-full text-sm">
                                     <thead class="bg-gray-50">
@@ -582,6 +582,11 @@
                     showError('请填写带 * 的必填项');
                     return;
                 }
+                // 2026-12-30 业务要求：部门必填
+                if (!payload.department) {
+                    showError('请选择部门');
+                    return;
+                }
                 if (!warehousesReady) {
                     showError('仓库列表尚未加载完成，请刷新页面重试');
                     return;
@@ -593,8 +598,8 @@
                 }
                 payload.warehouse_id = warehouseId;
 
-                // 相关货物（选填，可多行）：未选择备件的行不含数据、不参与提交；
-                // 已选择备件的行必须填写数量（不小于 1）
+                // 相关货物（必填，可多行）：未选择备件的行不含数据、不参与提交；
+                // 已选择备件的行必须填写数量（不小于 1）；至少需要一行有效货物
                 // 安全约定：只提交 条码+数量；名称/规格/单位由后端按条码查库填充，不传客户端快照
                 const items = [];
                 for (let i = 0; i < goodsRows.length; i++) {
@@ -606,6 +611,10 @@
                         return;
                     }
                     items.push({ barcode: row.g.barcode, quantity: qty });
+                }
+                if (!items.length) {
+                    showError('请至少添加一行货物并选择备件（相关货物为必填）');
+                    return;
                 }
                 payload.items = items;
 
