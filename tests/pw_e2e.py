@@ -92,6 +92,20 @@ with sync_playwright() as p:
     dialogs = []
     page.on("dialog", lambda d: (d.accept(), dialogs.append(d.message)))
 
+    # 诊断（CI 排障 2026-12-31）：记录 /api/requests/ 响应状态，近期列表等待超时时打印现场
+    _recent_resp_log = []
+    page.on("response", lambda r: _recent_resp_log.append((r.url.split("?")[0], r.status))
+            if "/api/requests/" in r.url else None)
+
+    def diag_recent(tag):
+        try:
+            wh = page.evaluate("() => (document.getElementById('currentWarehouse')||{}).textContent || '?'")
+            tbody = page.evaluate("() => (document.getElementById('recentBody')||{}).innerHTML || '?'")
+        except Exception as exc:
+            wh, tbody = "<eval-err>", str(exc)
+        print("DIAG[%s] warehouse=%s resp=%s tbody=%s" % (tag, wh, _recent_resp_log[-6:], tbody[:300]),
+              flush=True)
+
     # ================= 1. 申请提交页 =================
     page.goto(BASE + "/request.html")
     page.wait_for_selector("#addGoodsRowBtn")
@@ -791,8 +805,12 @@ with sync_playwright() as p:
         check("详情弹窗：通过确认对话框说明将扣减库存且不可撤销",
               len(dialogs) >= 1 and "扣减" in dialogs[-1] and "不可" in dialogs[-1], dialogs)
         # 列表状态更新
-        wait_js(page,
-                "Array.from(document.querySelectorAll('#recentBody tr')).some(tr => tr.innerText.includes('已通过'))")
+        try:
+            wait_js(page,
+                    "Array.from(document.querySelectorAll('#recentBody tr')).some(tr => tr.innerText.includes('已通过'))")
+        except Exception:
+            diag_recent("794-处理后列表")
+            raise
         check("管理页：处理后列表状态更新为『已通过』", True)
 
     # ================= 3b. 通过即扣库存（v2）：扣减金额 / 状态机 / 不足拦截 / 驳回不动库存 =================
@@ -1019,7 +1037,11 @@ with sync_playwright() as p:
 
     # 返回申请管理页，后续双仓审批段落依赖 #recentBody
     page.goto(BASE + "/request-admin.html")
-    page.wait_for_selector("#recentBody tr", timeout=15000)
+    try:
+        page.wait_for_selector("#recentBody tr", timeout=15000)
+    except Exception:
+        diag_recent("1022-近期列表")
+        raise
 
     # ---------- 双仓审批（2026-12：申请列表按当前仓库隔离） ----------
     # 当前在一号仓：二号仓的 -0002、未指定仓库的 -0003 都不应出现在列表里
